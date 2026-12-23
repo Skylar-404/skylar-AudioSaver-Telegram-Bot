@@ -1,21 +1,23 @@
 import os
 import re
+import shutil
 import tempfile
 from pathlib import Path
 import yt_dlp
 
 
-_ANTI_BOT_OPTS = {
-    "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36",
-    "http_headers": {
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36",
-        "Accept-Language": "en-US,en;q=0.9",
-    },
+_BASE_OPTS = {
     "socket_timeout": 30,
     "retries": 5,
     "force_ipv4": True,
-    "extractor_args": {"youtube": {"player_client": ["web"]}},
+    "noplaylist": True,
+    "quiet": True,
+    "no_warnings": True,
 }
+
+_COOKIES_FILE = Path(__file__).parent / "cookies.txt"
+if _COOKIES_FILE.exists():
+    _BASE_OPTS["cookiefile"] = str(_COOKIES_FILE)
 
 
 # ─── Helpers ──────────────────────────────────────────────────────────────────
@@ -24,9 +26,9 @@ def _make_tempdir() -> str:
     return tempfile.mkdtemp(prefix="ytdl_")
 
 
-def _safe_filename(name: str) -> str:
-    name = re.sub(r'[\\/*?:"<>|]', "", name)
-    return name.strip()[:80]
+def _safe_filename(name: str, fallback: str = "download") -> str:
+    name = re.sub(r'[\\/*?:"<>|]', "", name).strip()[:80]
+    return name or fallback
 
 
 def _find_file(tmpdir: str) -> Path:
@@ -43,13 +45,15 @@ def download_video(url: str) -> Path:
     output_template = os.path.join(tmpdir, "%(title).80s.%(ext)s")
 
     ydl_opts = {
-        "format": "bv*+ba/b", 
+        "format": (
+            "bv*[ext=mp4][vcodec^=avc1][height<=720][filesize<48M]+ba[ext=m4a]/"
+            "b[ext=mp4][height<=720][filesize<48M]/"
+            "bv*[height<=720]+ba/b[height<=720]/b"
+        ),
         "outtmpl": output_template,
         "merge_output_format": "mp4",
-        "noplaylist": True,
-        "quiet": True,
-        "no_warnings": True,
-        **_ANTI_BOT_OPTS,
+        "recode_video": "mp4",
+        **_BASE_OPTS,
     }
 
     try:
@@ -58,13 +62,15 @@ def download_video(url: str) -> Path:
 
         file_path = _find_file(tmpdir)
 
-        safe_name = _safe_filename(file_path.stem) + ".mp4"
+        safe_name = _safe_filename(file_path.stem, fallback="video") + ".mp4"
         safe_path = file_path.with_name(safe_name)
-        file_path.rename(safe_path)
+        if safe_path != file_path:
+            file_path.rename(safe_path)
 
         return safe_path
 
     except Exception as e:
+        shutil.rmtree(tmpdir, ignore_errors=True)
         raise RuntimeError(f"Video download failed: {e}")
 
 
@@ -75,11 +81,8 @@ def download_audio(url: str) -> Path:
     output_template = os.path.join(tmpdir, "%(title).80s.%(ext)s")
 
     ydl_opts = {
-        "format": "bestaudio/best",  
+        "format": "bestaudio/best",
         "outtmpl": output_template,
-        "noplaylist": True,
-        "quiet": True,
-        "no_warnings": True,
         "postprocessors": [
             {
                 "key": "FFmpegExtractAudio",
@@ -87,7 +90,7 @@ def download_audio(url: str) -> Path:
                 "preferredquality": "192",
             }
         ],
-        **_ANTI_BOT_OPTS,
+        **_BASE_OPTS,
     }
 
     try:
@@ -96,13 +99,15 @@ def download_audio(url: str) -> Path:
 
         file_path = _find_file(tmpdir)
 
-        safe_name = _safe_filename(file_path.stem) + ".mp3"
+        safe_name = _safe_filename(file_path.stem, fallback="audio") + ".mp3"
         safe_path = file_path.with_name(safe_name)
-        file_path.rename(safe_path)
+        if safe_path != file_path:
+            file_path.rename(safe_path)
 
         return safe_path
 
     except Exception as e:
+        shutil.rmtree(tmpdir, ignore_errors=True)
         raise RuntimeError(f"Audio download failed: {e}")
 
 
@@ -110,11 +115,8 @@ def download_audio(url: str) -> Path:
 
 def get_video_info(url: str) -> dict:
     ydl_opts = {
-        "quiet": True,
-        "no_warnings": True,
         "skip_download": True,
-        "noplaylist": True,
-        **_ANTI_BOT_OPTS,
+        **_BASE_OPTS,
     }
 
     try:
